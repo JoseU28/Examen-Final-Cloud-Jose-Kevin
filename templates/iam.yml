@@ -1,0 +1,100 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  Stack 2 - IAM Security. Politica de minimo privilegio, rol IAM para EC2 e
+  Instance Profile para que las instancias descarguen la app y suban logs a S3.
+  Autor: Jose Coronel (0192202) - Equipo Jose Coronel / Kevin Carrascal.
+
+Parameters:
+  NamingSuffix:
+    Type: String
+    Default: -Jose-Coronel-0192202-Kevin-Carrascal-0192201
+    Description: Sufijo de nomenclatura obligatorio para todos los recursos.
+
+Resources:
+  # ---------------------------------------------------------------------------
+  # Politica IAM personalizada (minimo privilegio)
+  #   s3:GetObject -> solo sobre app/  (descargar el .zip de la aplicacion)
+  #   s3:PutObject -> solo sobre logs/ (subir logs/deploy/ y logs/debug/)
+  # ---------------------------------------------------------------------------
+  S3AccessPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: !Sub "EC2-S3-Policy${NamingSuffix}"
+      Description: Permite a EC2 descargar la aplicacion de app/ y escribir logs en logs/.
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: DescargarAplicacion
+            Effect: Allow
+            Action:
+              - s3:GetObject
+            Resource: !Sub
+              - "${BucketArn}/app/*"
+              - BucketArn: !ImportValue
+                  Fn::Sub: "BucketArn${NamingSuffix}"
+          - Sid: AlmacenarLogs
+            Effect: Allow
+            Action:
+              - s3:PutObject
+            Resource: !Sub
+              - "${BucketArn}/logs/*"
+              - BucketArn: !ImportValue
+                  Fn::Sub: "BucketArn${NamingSuffix}"
+
+  # ---------------------------------------------------------------------------
+  # Rol IAM que asumen las instancias EC2
+  # ---------------------------------------------------------------------------
+  EC2Role:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub "EC2-S3-Role${NamingSuffix}"
+      Description: Rol para EC2 estatica y para las instancias del ASG.
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ec2.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Ref S3AccessPolicy
+      Tags:
+        - Key: Name
+          Value: !Sub "EC2-S3-Role${NamingSuffix}"
+
+  # ---------------------------------------------------------------------------
+  # Instance Profile que asocia el rol a las instancias
+  # ---------------------------------------------------------------------------
+  EC2InstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      InstanceProfileName: !Sub "EC2-S3-InstanceProfile${NamingSuffix}"
+      Roles:
+        - !Ref EC2Role
+
+Outputs:
+  PolicyArn:
+    Description: ARN de la politica IAM de minimo privilegio
+    Value: !Ref S3AccessPolicy
+    Export:
+      Name: !Sub "PolicyArn${NamingSuffix}"
+  RoleName:
+    Description: Nombre del rol IAM para EC2
+    Value: !Ref EC2Role
+    Export:
+      Name: !Sub "RoleName${NamingSuffix}"
+  RoleArn:
+    Description: ARN del rol IAM para EC2
+    Value: !GetAtt EC2Role.Arn
+    Export:
+      Name: !Sub "RoleArn${NamingSuffix}"
+  InstanceProfileName:
+    Description: Nombre del Instance Profile (usar en EC2 y Launch Template)
+    Value: !Ref EC2InstanceProfile
+    Export:
+      Name: !Sub "InstanceProfileName${NamingSuffix}"
+  InstanceProfileArn:
+    Description: ARN del Instance Profile
+    Value: !GetAtt EC2InstanceProfile.Arn
+    Export:
+      Name: !Sub "InstanceProfileArn${NamingSuffix}"
