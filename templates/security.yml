@@ -1,0 +1,104 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  Stack 3 - Security. Security Groups para el Application Load Balancer, la EC2
+  publica con Elastic IP y las instancias web del Auto Scaling Group.
+  Autor: Jose Coronel (0192202) - Equipo Jose Coronel / Kevin Carrascal.
+
+Parameters:
+  NamingSuffix:
+    Type: String
+    Default: -Jose-Coronel-0192202-Kevin-Carrascal-0192201
+    Description: Sufijo de nomenclatura obligatorio para todos los recursos.
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+    Description: VPC donde se crean los Security Groups (el workflow envia la VPC por defecto).
+  SSHAllowedCidr:
+    Type: String
+    Default: 0.0.0.0/0
+    AllowedPattern: "^([0-9]{1,3}\\.){3}[0-9]{1,3}/[0-9]{1,2}$"
+    Description: Rango permitido para SSH (22) hacia la EC2 publica. Se recomienda restringirlo a la IP propia.
+
+Resources:
+  # ---------------------------------------------------------------------------
+  # SG del Application Load Balancer: HTTP 80 desde Internet
+  # ---------------------------------------------------------------------------
+  ALBSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupName: !Sub "ALB-SG${NamingSuffix}"
+      GroupDescription: Permite HTTP 80 desde Internet hacia el ALB
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - Description: HTTP desde Internet
+          IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          CidrIp: 0.0.0.0/0
+      Tags:
+        - Key: Name
+          Value: !Sub "ALB-SG${NamingSuffix}"
+
+  # ---------------------------------------------------------------------------
+  # SG de la EC2 publica (Elastic IP): HTTP 80 publico y SSH 22 administrativo
+  # ---------------------------------------------------------------------------
+  EC2PublicSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupName: !Sub "EC2-Public-SG${NamingSuffix}"
+      GroupDescription: EC2 estatica con Elastic IP - HTTP 80 publico y SSH 22
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - Description: HTTP publico hacia el sitio web
+          IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          CidrIp: 0.0.0.0/0
+        - Description: SSH administrativo
+          IpProtocol: tcp
+          FromPort: 22
+          ToPort: 22
+          CidrIp: !Ref SSHAllowedCidr
+      Tags:
+        - Key: Name
+          Value: !Sub "EC2-Public-SG${NamingSuffix}"
+
+  # ---------------------------------------------------------------------------
+  # SG de las instancias del ASG: HTTP 80 solo desde el SG del ALB
+  # ---------------------------------------------------------------------------
+  WebInstancesSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupName: !Sub "ASG-Web-SG${NamingSuffix}"
+      GroupDescription: Instancias del ASG - HTTP 80 solo desde el ALB
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - Description: HTTP solo desde el ALB
+          IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          SourceSecurityGroupId: !Ref ALBSecurityGroup
+      Tags:
+        - Key: Name
+          Value: !Sub "ASG-Web-SG${NamingSuffix}"
+
+Outputs:
+  ALBSecurityGroupId:
+    Description: ID del Security Group del ALB
+    Value: !Ref ALBSecurityGroup
+    Export:
+      Name: !Sub "ALBSecurityGroupId${NamingSuffix}"
+  EC2PublicSecurityGroupId:
+    Description: ID del Security Group de la EC2 publica
+    Value: !Ref EC2PublicSecurityGroup
+    Export:
+      Name: !Sub "EC2PublicSecurityGroupId${NamingSuffix}"
+  WebInstancesSecurityGroupId:
+    Description: ID del Security Group de las instancias del ASG
+    Value: !Ref WebInstancesSecurityGroup
+    Export:
+      Name: !Sub "WebInstancesSecurityGroupId${NamingSuffix}"
+  VpcId:
+    Description: VPC utilizada por los Security Groups
+    Value: !Ref VpcId
+    Export:
+      Name: !Sub "VpcId${NamingSuffix}"
