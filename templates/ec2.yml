@@ -1,0 +1,115 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  Stack 4 - EC2 Estatica. Instancia Amazon Linux con Elastic IP que descarga la
+  aplicacion desde S3, la publica con Apache y sube los logs a S3.
+  Autor: Kevin Carrascal (0192201) - Equipo Jose Coronel / Kevin Carrascal.
+
+Parameters:
+  NamingSuffix:
+    Type: String
+    Default: -Jose-Coronel-0192202-Kevin-Carrascal-0192201
+  BucketName:
+    Type: String
+    Description: Bucket del Stack 1 (lo envia el workflow).
+  SubnetIds:
+    Type: List<AWS::EC2::Subnet::Id>
+    Description: Subredes publicas por defecto (se usa la primera).
+  InstanceType:
+    Type: String
+    Default: t3.micro
+    AllowedValues: [t2.micro, t3.micro]
+  LatestAmiId:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
+
+Resources:
+  # ---------------------------------------------------------------------------
+  # Instancia EC2 publica con Apache
+  # ---------------------------------------------------------------------------
+  StaticInstance:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: !Ref LatestAmiId
+      InstanceType: !Ref InstanceType
+      SubnetId: !Select [0, !Ref SubnetIds]
+      IamInstanceProfile: !ImportValue
+        Fn::Sub: "InstanceProfileName${NamingSuffix}"
+      SecurityGroupIds:
+        - !ImportValue
+          Fn::Sub: "EC2PublicSecurityGroupId${NamingSuffix}"
+      BlockDeviceMappings:
+        - DeviceName: /dev/xvda
+          Ebs:
+            VolumeSize: 8
+            VolumeType: gp3
+            DeleteOnTermination: true
+      CreditSpecification:
+        CPUCredits: standard
+      MetadataOptions:
+        HttpTokens: required
+      Tags:
+        - Key: Name
+          Value: !Sub "EC2-Estatica${NamingSuffix}"
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          BUCKET="${BucketName}"
+          LOG_DEPLOY=/var/log/deploy-app.log
+          LOG_DEBUG=/var/log/debug-app.log
+          exec > >(tee -a $LOG_DEBUG) 2>&1
+          TOKEN=$(curl -s -X PUT http://169.254.169.254/latest/api/token -H "X-aws-ec2-metadata-token-ttl-seconds: 300")
+          md() { curl -s -H "X-aws-ec2-metadata-token: $TOKEN" http://169.254.169.254/latest/meta-data/$1; }
+          INSTANCE_ID=$(md instance-id)
+          PRIVATE_IP=$(md local-ipv4)
+          AZ=$(md placement/availability-zone)
+          FECHA=$(date '+%Y-%m-%d %H:%M:%S %Z')
+          echo "[$FECHA] Inicio despliegue en $INSTANCE_ID ($PRIVATE_IP, $AZ)" >> $LOG_DEPLOY
+          dnf install -y httpd unzip >> $LOG_DEPLOY 2>&1
+          systemctl enable --now httpd
+          aws s3 cp "s3://$BUCKET/app/app.zip" /tmp/app.zip >> $LOG_DEPLOY 2>&1
+          unzip -o /tmp/app.zip -d /var/www/html >> $LOG_DEPLOY 2>&1
+          sleep 20
+          PUBLIC_IP=$(md public-ipv4)
+          cat > /var/www/html/status.html <<EOF
+          <html><head><meta charset="utf-8"><title>Status</title></head><body style="font-family:Arial">
+          <h1>Estado de la instancia - EC2 Estatica</h1>
+          <p><b>Instance ID:</b> $INSTANCE_ID</p>
+          <p><b>IP privada:</b> $PRIVATE_IP</p>
+          <p><b>IP publica (Elastic IP):</b> $PUBLIC_IP</p>
+          <p><b>Zona:</b> $AZ</p>
+          <p><b>Fecha de despliegue:</b> $FECHA</p>
+          <p>Jose Coronel (0192202) - Kevin Carrascal (0192201)</p>
+          </body></html>
+          EOF
+          echo "[$(date '+%F %T')] Despliegue terminado. Instance=$INSTANCE_ID PrivateIP=$PRIVATE_IP PublicIP=$PUBLIC_IP" >> $LOG_DEPLOY
+          STAMP=$(date +%Y%m%d-%H%M%S)
+          aws s3 cp $LOG_DEPLOY "s3://$BUCKET/logs/deploy/ec2-estatica-$INSTANCE_ID-$STAMP.log"
+          aws s3 cp $LOG_DEBUG "s3://$BUCKET/logs/debug/ec2-estatica-$INSTANCE_ID-$STAMP.log"
+
+  # ---------------------------------------------------------------------------
+  # Elastic IP asociada a la instancia
+  # ---------------------------------------------------------------------------
+  StaticElasticIP:
+    Type: AWS::EC2::EIP
+    Properties:
+      Domain: vpc
+      InstanceId: !Ref StaticInstance
+      Tags:
+        - Key: Name
+          Value: !Sub "EIP-EC2-Estatica${NamingSuffix}"
+
+Outputs:
+  InstanceId:
+    Description: ID de la EC2 estatica
+    Value: !Ref StaticInstance
+    Export:
+      Name: !Sub "StaticInstanceId${NamingSuffix}"
+  ElasticIP:
+    Description: Elastic IP de la EC2 estatica
+    Value: !Ref StaticElasticIP
+  WebsiteURL:
+    Description: Sitio web publicado
+    Value: !Sub "http://${StaticElasticIP}/"
+  StatusURL:
+    Description: Pagina de estado
+    Value: !Sub "http://${StaticElasticIP}/status.html"
