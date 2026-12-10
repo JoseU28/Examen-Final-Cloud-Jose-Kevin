@@ -1,0 +1,76 @@
+# Workflow de destruccion - Integrante 2: Kevin Carrascal (0192201)
+# Elimina los 6 stacks en orden inverso. Se ejecuta manualmente y solo desde main.
+name: Destroy Infraestructura AWS
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: aws-infra-jose-kevin
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
+  STACK_S3: S3-Storage-Jose-Coronel-0192202-Kevin-Carrascal-0192201
+  STACK_IAM: IAM-Security-Jose-Coronel-0192202-Kevin-Carrascal-0192201
+  STACK_SECURITY: SecurityGroups-Jose-Coronel-0192202-Kevin-Carrascal-0192201
+  STACK_EC2: EC2-Jose-Coronel-0192202-Kevin-Carrascal-0192201
+  STACK_ALB_ASG: ALB-ASG-Jose-Coronel-0192202-Kevin-Carrascal-0192201
+  STACK_AUTOMATION: Automation-Jose-Coronel-0192202-Kevin-Carrascal-0192201
+
+jobs:
+  destroy:
+    name: Destroy
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main'
+
+    steps:
+      - name: Configurar credenciales AWS
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Destroy Automation Stack
+        run: |
+          aws cloudformation delete-stack --stack-name "$STACK_AUTOMATION"
+          aws cloudformation wait stack-delete-complete --stack-name "$STACK_AUTOMATION"
+
+      - name: Destroy ALB-ASG Stack
+        run: |
+          aws cloudformation delete-stack --stack-name "$STACK_ALB_ASG"
+          aws cloudformation wait stack-delete-complete --stack-name "$STACK_ALB_ASG"
+
+      - name: Destroy EC2 Stack
+        run: |
+          aws cloudformation delete-stack --stack-name "$STACK_EC2"
+          aws cloudformation wait stack-delete-complete --stack-name "$STACK_EC2"
+
+      - name: Destroy Security Stack
+        run: |
+          aws cloudformation delete-stack --stack-name "$STACK_SECURITY"
+          aws cloudformation wait stack-delete-complete --stack-name "$STACK_SECURITY"
+
+      - name: Destroy IAM Stack
+        run: |
+          aws cloudformation delete-stack --stack-name "$STACK_IAM"
+          aws cloudformation wait stack-delete-complete --stack-name "$STACK_IAM"
+
+      # El Custom Resource del Stack 1 vacia el bucket antes de borrarlo.
+      - name: Destroy S3 Stack
+        run: |
+          aws cloudformation delete-stack --stack-name "$STACK_S3"
+          aws cloudformation wait stack-delete-complete --stack-name "$STACK_S3"
+
+      - name: Verificar que no quedan stacks
+        if: always()
+        run: |
+          aws cloudformation list-stacks \
+            --stack-status-filter CREATE_COMPLETE UPDATE_COMPLETE DELETE_FAILED \
+            --query "StackSummaries[?contains(StackName, 'Jose-Coronel-0192202-Kevin-Carrascal-0192201')].[StackName,StackStatus]" \
+            --output table

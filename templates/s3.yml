@@ -1,0 +1,172 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  Stack 1 - S3 Storage. Bucket privado para la aplicacion web (app/) y los logs
+  del despliegue (logs/deploy/ y logs/debug/).
+  Autor: Jose Coronel (0192202) - Equipo Jose Coronel / Kevin Carrascal.
+
+Parameters:
+  NamingSuffix:
+    Type: String
+    Default: -Jose-Coronel-0192202-Kevin-Carrascal-0192201
+    Description: Sufijo de nomenclatura obligatorio para todos los recursos.
+  BucketPrefix:
+    Type: String
+    Default: s3-jose-coronel-0192202-kevin-carrascal-0192201
+    AllowedPattern: "^[a-z0-9-]{3,47}$"
+    Description: Prefijo en minusculas del bucket (S3 no admite mayusculas). Se le agrega el ID de la cuenta.
+
+Resources:
+  # ---------------------------------------------------------------------------
+  # Bucket S3 privado
+  # ---------------------------------------------------------------------------
+  AppBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      BucketName: !Sub "${BucketPrefix}-${AWS::AccountId}"
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      LifecycleConfiguration:
+        Rules:
+          - Id: ExpirarLogsDebug
+            Status: Enabled
+            Prefix: logs/debug/
+            ExpirationInDays: 30
+      Tags:
+        - Key: Name
+          Value: !Sub "S3-Bucket${NamingSuffix}"
+        - Key: Proyecto
+          Value: Examen-Final-Cloud-Computing
+
+  # Solo se permite acceso cifrado (HTTPS); no hay ningun permiso publico.
+  AppBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref AppBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: DenegarTransporteInseguro
+            Effect: Deny
+            Principal: "*"
+            Action: "s3:*"
+            Resource:
+              - !GetAtt AppBucket.Arn
+              - !Sub "${AppBucket.Arn}/*"
+            Condition:
+              Bool:
+                aws:SecureTransport: "false"
+
+  # ---------------------------------------------------------------------------
+  # Custom Resource: crea la estructura logica de carpetas (app/, logs/deploy/,
+  # logs/debug/) y vacia el bucket al eliminar el stack (necesario para destroy).
+  # ---------------------------------------------------------------------------
+  FoldersFunctionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub "S3FoldersLambdaRole${NamingSuffix}"
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: !Sub "S3FoldersLambdaPolicy${NamingSuffix}"
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - s3:ListBucket
+                Resource: !GetAtt AppBucket.Arn
+              - Effect: Allow
+                Action:
+                  - s3:PutObject
+                  - s3:DeleteObject
+                Resource: !Sub "${AppBucket.Arn}/*"
+              - Effect: Allow
+                Action:
+                  - logs:CreateLogGroup
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !Sub "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:*"
+      Tags:
+        - Key: Name
+          Value: !Sub "S3FoldersLambdaRole${NamingSuffix}"
+
+  FoldersFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub "S3-Folders${NamingSuffix}"
+      Runtime: python3.12
+      Handler: index.handler
+      Timeout: 120
+      MemorySize: 128
+      Role: !GetAtt FoldersFunctionRole.Arn
+      Code:
+        ZipFile: |
+          import boto3
+          import cfnresponse
+
+          s3 = boto3.resource("s3")
+
+          def handler(event, context):
+              props = event["ResourceProperties"]
+              bucket = s3.Bucket(props["BucketName"])
+              try:
+                  if event["RequestType"] in ("Create", "Update"):
+                      for folder in props["Folders"]:
+                          bucket.put_object(Key=folder, Body=b"")
+                  elif event["RequestType"] == "Delete":
+                      bucket.objects.all().delete()
+                  cfnresponse.send(event, context, cfnresponse.SUCCESS, {})
+              except Exception as exc:
+                  print(exc)
+                  cfnresponse.send(event, context, cfnresponse.FAILED, {"Error": str(exc)})
+      Tags:
+        - Key: Name
+          Value: !Sub "S3-Folders${NamingSuffix}"
+
+  BucketFolders:
+    Type: Custom::S3Folders
+    Properties:
+      ServiceToken: !GetAtt FoldersFunction.Arn
+      BucketName: !Ref AppBucket
+      Folders:
+        - app/
+        - logs/deploy/
+        - logs/debug/
+
+Outputs:
+  BucketName:
+    Description: Nombre del bucket S3 privado
+    Value: !Ref AppBucket
+    Export:
+      Name: !Sub "BucketName${NamingSuffix}"
+  BucketArn:
+    Description: ARN del bucket S3
+    Value: !GetAtt AppBucket.Arn
+    Export:
+      Name: !Sub "BucketArn${NamingSuffix}"
+  AppPrefix:
+    Description: Carpeta donde se almacena el .zip de la aplicacion
+    Value: !Sub "s3://${AppBucket}/app/"
+  DeployLogsPrefix:
+    Description: Carpeta de logs del despliegue
+    Value: !Sub "s3://${AppBucket}/logs/deploy/"
+  DebugLogsPrefix:
+    Description: Carpeta de logs de depuracion
+    Value: !Sub "s3://${AppBucket}/logs/debug/"
