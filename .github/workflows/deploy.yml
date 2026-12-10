@@ -1,0 +1,144 @@
+# Workflow de despliegue - Integrante 1: Jose Coronel (0192202)
+# Despliega en orden los 6 stacks de CloudFormation. Solo se ejecuta con push a main.
+name: Deploy Infraestructura AWS
+
+on:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: aws-infra-jose-kevin
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
+  SUFFIX: -Jose-Coronel-0192202-Kevin-Carrascal-0192201
+  STACK_S3: S3-Storage-Jose-Coronel-0192202-Kevin-Carrascal-0192201
+  STACK_IAM: IAM-Security-Jose-Coronel-0192202-Kevin-Carrascal-0192201
+  STACK_SECURITY: SecurityGroups-Jose-Coronel-0192202-Kevin-Carrascal-0192201
+  STACK_EC2: EC2-Jose-Coronel-0192202-Kevin-Carrascal-0192201
+  STACK_ALB_ASG: ALB-ASG-Jose-Coronel-0192202-Kevin-Carrascal-0192201
+  STACK_AUTOMATION: Automation-Jose-Coronel-0192202-Kevin-Carrascal-0192201
+
+jobs:
+  deploy:
+    name: Deploy
+    runs-on: ubuntu-latest
+    # Restriccion adicional: los despliegues solo pueden salir de main.
+    if: github.ref == 'refs/heads/main'
+
+    steps:
+      - name: Checkout del repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar credenciales AWS
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Obtener VPC y subredes por defecto (multiples AZ)
+        run: |
+          VPC_ID=$(aws ec2 describe-vpcs --filters Name=isDefault,Values=true \
+            --query 'Vpcs[0].VpcId' --output text)
+          SUBNET_IDS=$(aws ec2 describe-subnets \
+            --filters Name=vpc-id,Values=$VPC_ID Name=default-for-az,Values=true \
+            --query 'Subnets[].SubnetId' --output text | tr '\t' ',')
+          echo "VPC_ID=$VPC_ID" >> "$GITHUB_ENV"
+          echo "SUBNET_IDS=$SUBNET_IDS" >> "$GITHUB_ENV"
+          echo "VPC: $VPC_ID | Subredes: $SUBNET_IDS"
+
+      # ---------------------------------------------------------------- 1
+      - name: Deploy S3 Stack
+        run: |
+          aws cloudformation deploy \
+            --stack-name "$STACK_S3" \
+            --template-file templates/s3.yml \
+            --capabilities CAPABILITY_NAMED_IAM \
+            --no-fail-on-empty-changeset \
+            --tags Proyecto=Examen-Final-Cloud Equipo=Jose-Coronel-Kevin-Carrascal
+          BUCKET=$(aws cloudformation describe-stacks --stack-name "$STACK_S3" \
+            --query "Stacks[0].Outputs[?OutputKey=='BucketName'].OutputValue" --output text)
+          echo "BUCKET_NAME=$BUCKET" >> "$GITHUB_ENV"
+          # Empaquetar la aplicacion web y subirla a app/
+          (cd app && zip -r ../app.zip .)
+          aws s3 cp app.zip "s3://$BUCKET/app/app.zip"
+          aws s3 ls "s3://$BUCKET" --recursive
+
+      # ---------------------------------------------------------------- 2
+      - name: Deploy IAM Stack
+        run: |
+          aws cloudformation deploy \
+            --stack-name "$STACK_IAM" \
+            --template-file templates/iam.yml \
+            --capabilities CAPABILITY_NAMED_IAM \
+            --no-fail-on-empty-changeset \
+            --tags Proyecto=Examen-Final-Cloud Equipo=Jose-Coronel-Kevin-Carrascal
+
+      # ---------------------------------------------------------------- 3
+      - name: Deploy Security Stack
+        run: |
+          aws cloudformation deploy \
+            --stack-name "$STACK_SECURITY" \
+            --template-file templates/security.yml \
+            --no-fail-on-empty-changeset \
+            --parameter-overrides VpcId="$VPC_ID" \
+            --tags Proyecto=Examen-Final-Cloud Equipo=Jose-Coronel-Kevin-Carrascal
+
+      # ---------------------------------------------------------------- 4
+      # Los parametros que la plantilla no declare son ignorados por "deploy".
+      - name: Deploy EC2 Stack
+        run: |
+          aws cloudformation deploy \
+            --stack-name "$STACK_EC2" \
+            --template-file templates/ec2.yml \
+            --capabilities CAPABILITY_NAMED_IAM \
+            --no-fail-on-empty-changeset \
+            --parameter-overrides \
+              VpcId="$VPC_ID" \
+              SubnetIds="$SUBNET_IDS" \
+              BucketName="$BUCKET_NAME" \
+            --tags Proyecto=Examen-Final-Cloud Equipo=Jose-Coronel-Kevin-Carrascal
+
+      # ---------------------------------------------------------------- 5
+      - name: Deploy ALB-ASG Stack
+        run: |
+          aws cloudformation deploy \
+            --stack-name "$STACK_ALB_ASG" \
+            --template-file templates/alb-asg.yml \
+            --capabilities CAPABILITY_NAMED_IAM \
+            --no-fail-on-empty-changeset \
+            --parameter-overrides \
+              VpcId="$VPC_ID" \
+              SubnetIds="$SUBNET_IDS" \
+              BucketName="$BUCKET_NAME" \
+            --tags Proyecto=Examen-Final-Cloud Equipo=Jose-Coronel-Kevin-Carrascal
+
+      # ---------------------------------------------------------------- 6
+      - name: Deploy Automation Stack
+        run: |
+          aws cloudformation deploy \
+            --stack-name "$STACK_AUTOMATION" \
+            --template-file templates/automation.yml \
+            --capabilities CAPABILITY_NAMED_IAM \
+            --no-fail-on-empty-changeset \
+            --parameter-overrides \
+              VpcId="$VPC_ID" \
+              SubnetIds="$SUBNET_IDS" \
+              BucketName="$BUCKET_NAME" \
+            --tags Proyecto=Examen-Final-Cloud Equipo=Jose-Coronel-Kevin-Carrascal
+
+      - name: Resumen de Outputs
+        if: always()
+        run: |
+          for STACK in "$STACK_S3" "$STACK_IAM" "$STACK_SECURITY" "$STACK_EC2" "$STACK_ALB_ASG" "$STACK_AUTOMATION"; do
+            echo "=== $STACK ==="
+            aws cloudformation describe-stacks --stack-name "$STACK" \
+              --query 'Stacks[0].Outputs' --output table || true
+          done
